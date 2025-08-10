@@ -16,38 +16,49 @@ img { max-width: 100%; margin-top: 10px; border: 1px solid #ccc; }
 <label>Payload 图片: <input type="file" id="payload"></label><br>
 <label>Key: <input type="text" id="key" value="123"></label><br>
 
-<button onclick="runPython('encrypt')">加密</button>
-<button onclick="runPython('decrypt')">解密</button>
+<button onclick="runPython('encrypt')" disabled>加密</button>
+<button onclick="runPython('decrypt')" disabled>解密</button>
 
 <h2>结果:</h2>
 <img id="result-img">
 <a id="download-link" download="result.png">下载结果</a>
 
+<p id="status">⏳ 正在加载 Pyodide，请稍候...</p>
+
 <script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
 <script>
-let pyodideReady = loadPyodide({ indexURL : "https://cdn.jsdelivr.net/pyodide/v0.25.0/full/" });
+let pyodideReady = (async () => {
+    let pyodide = await loadPyodide({
+        indexURL : "https://cdn.jsdelivr.net/pyodide/v0.25.0/full/"
+    });
+    await pyodide.loadPackage("pillow"); // 必须加载 Pillow
+    document.getElementById("status").innerText = "✅ Pyodide 已加载，可以运行";
+    document.querySelectorAll("button").forEach(btn => btn.disabled = false);
+    return pyodide;
+})();
 
 async function runPython(mode) {
-    let pyodide = await pyodideReady;
+    try {
+        let pyodide = await pyodideReady;
 
-    const decoyFile = document.getElementById('decoy').files[0];
-    const payloadFile = document.getElementById('payload').files[0];
-    const key = document.getElementById('key').value;
+        const decoyFile = document.getElementById('decoy').files[0];
+        const payloadFile = document.getElementById('payload').files[0];
+        const key = document.getElementById('key').value;
 
-    if (!decoyFile || !payloadFile || !key) {
-        alert("请上传两张图片并输入 key");
-        return;
-    }
+        if (!decoyFile || !payloadFile || !key) {
+            alert("请上传两张图片并输入 key");
+            return;
+        }
 
-    const [decoyBytes, payloadBytes] = await Promise.all([
-        decoyFile.arrayBuffer(),
-        payloadFile.arrayBuffer()
-    ]);
+        const [decoyBytes, payloadBytes] = await Promise.all([
+            decoyFile.arrayBuffer(),
+            payloadFile.arrayBuffer()
+        ]);
 
-    pyodide.FS.writeFile("decoy.png", new Uint8Array(decoyBytes));
-    pyodide.FS.writeFile("payload.png", new Uint8Array(payloadBytes));
+        pyodide.FS.writeFile("decoy.png", new Uint8Array(decoyBytes));
+        pyodide.FS.writeFile("payload.png", new Uint8Array(payloadBytes));
 
-    let pythonCode = `
+        let pythonCode = `
 from io import BytesIO
 from PIL import Image
 import random, base64
@@ -200,7 +211,6 @@ class Picture:
         decoy.image.save(output, format="PNG")
         return base64.b64encode(output.getvalue()).decode()
 
-import sys
 with open("decoy.png", "rb") as f:
     decoy_data = f.read()
 with open("payload.png", "rb") as f:
@@ -211,12 +221,16 @@ if "${mode}" == "encrypt":
 else:
     img_b64 = Picture.decryptor(decoy_data, payload_data, int("${key}"))
 img_b64
-    `.replace("${mode}", mode).replace("${key}", key);
+        `.replace("${mode}", mode).replace("${key}", key);
 
-    let result = await pyodide.runPythonAsync(pythonCode);
+        let result = await pyodide.runPythonAsync(pythonCode);
 
-    document.getElementById("result-img").src = "data:image/png;base64," + result;
-    document.getElementById("download-link").href = "data:image/png;base64," + result;
+        document.getElementById("result-img").src = "data:image/png;base64," + result;
+        document.getElementById("download-link").href = "data:image/png;base64," + result;
+    } catch (err) {
+        console.error("运行出错：", err);
+        alert("运行出错：" + err);
+    }
 }
 </script>
 </body>
