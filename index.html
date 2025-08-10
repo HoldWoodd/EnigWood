@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Picture Encryptor / Decryptor</title>
+<style>
+body { font-family: Arial, sans-serif; padding: 20px; }
+input, button { margin: 5px 0; }
+img { max-width: 100%; margin-top: 10px; border: 1px solid #ccc; }
+</style>
+</head>
+<body>
+<h1>图片加密 / 解密</h1>
+
+<label>Decoy 图片: <input type="file" id="decoy"></label><br>
+<label>Payload 图片: <input type="file" id="payload"></label><br>
+<label>Key: <input type="text" id="key" value="123"></label><br>
+
+<button onclick="runPython('encrypt')">加密</button>
+<button onclick="runPython('decrypt')">解密</button>
+
+<h2>结果:</h2>
+<img id="result-img">
+<a id="download-link" download="result.png">下载结果</a>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+<script>
+let pyodideReady = loadPyodide({ indexURL : "https://cdn.jsdelivr.net/pyodide/v0.25.0/full/" });
+
+async function runPython(mode) {
+    let pyodide = await pyodideReady;
+
+    const decoyFile = document.getElementById('decoy').files[0];
+    const payloadFile = document.getElementById('payload').files[0];
+    const key = document.getElementById('key').value;
+
+    if (!decoyFile || !payloadFile || !key) {
+        alert("请上传两张图片并输入 key");
+        return;
+    }
+
+    const [decoyBytes, payloadBytes] = await Promise.all([
+        decoyFile.arrayBuffer(),
+        payloadFile.arrayBuffer()
+    ]);
+
+    pyodide.FS.writeFile("decoy.png", new Uint8Array(decoyBytes));
+    pyodide.FS.writeFile("payload.png", new Uint8Array(payloadBytes));
+
+    let pythonCode = `
+from io import BytesIO
+from PIL import Image
+import random, base64
+
+class Picture:
+    def __init__(self, img):
+        self.image = img.convert('RGB')
+        self.pixels = self.image.load()
+
+    def get_size(self):
+        return self.image.size
+
+    def enlarge(self, scale):
+        w, h = self.image.size
+        new_image = Image.new('RGB', (w * scale, h * scale))
+        new_pixels = new_image.load()
+        for y in range(h):
+            for x in range(w):
+                pixel = self.pixels[x, y]
+                for dy in range(scale):
+                    for dx in range(scale):
+                        new_pixels[x * scale + dx, y * scale + dy] = pixel
+        self.image = new_image
+        self.pixels = new_image.load()
+        return self
+
+    def merge(self, picture, scale, seed):
+        random.seed(seed)
+        small_pixels = picture.pixels
+        sw, sh = picture.get_size()
+        W, H = self.get_size()
+        blocks_x = W // scale
+        blocks_y = H // scale
+        for by in range(min(sh, blocks_y)):
+            for bx in range(min(sw, blocks_x)):
+                pixel = small_pixels[bx, by]
+                dx = random.randint(0, scale - 1)
+                dy = random.randint(0, scale - 1)
+                px = bx * scale + dx
+                py = by * scale + dy
+                self.pixels[px, py] = pixel
+        return self
+
+    def fill(self, picture):
+        target_w, target_h = picture.get_size()
+        src_w, src_h = self.image.size
+        filled_image = Image.new('RGB', (target_w, target_h))
+        filled_pixels = filled_image.load()
+        for y in range(target_h):
+            for x in range(target_w):
+                r = random.randint(0, 255)
+                g = random.randint(0, 255)
+                b = random.randint(0, 255)
+                filled_pixels[x, y] = (r, g, b)
+        for y in range(src_h):
+            for x in range(src_w):
+                filled_pixels[x, y] = self.pixels[x, y]
+        for y in range(target_h):
+            filled_pixels[src_w, y] = (255,0,0)
+        for x in range(target_w):
+            filled_pixels[x, src_h] = (255,0,0)
+        self.image = filled_image
+        self.pixels = filled_image.load()
+        return self
+
+    def scale(self, picture):
+        target_w, target_h = picture.get_size()
+        src_w, src_h = self.image.size
+        return max(-(-target_w // src_w), -(-target_h // src_h))
+
+    def encrypt(self, seed):
+        w, h = self.image.size
+        coords = [(x, y) for y in range(h) for x in range(w)]
+        values = [self.pixels[x, y] for (x, y) in coords]
+        random.seed(seed)
+        random.shuffle(values)
+        for i, (x, y) in enumerate(coords):
+            self.pixels[x, y] = values[i]
+        return self
+
+    def decrypt(self, seed):
+        w, h = self.image.size
+        coords = [(x, y) for y in range(h) for x in range(w)]
+        shuffled_values = [self.pixels[x, y] for (x, y) in coords]
+        random.seed(seed)
+        indices = list(range(len(coords)))
+        random.shuffle(indices)
+        reverse_indices = [0] * len(coords)
+        for i, shuffled_i in enumerate(indices):
+            reverse_indices[shuffled_i] = i
+        for i, (x, y) in enumerate(coords):
+            self.pixels[x, y] = shuffled_values[reverse_indices[i]]
+        return self
+
+    def cut(self):
+        w, h = self.image.size
+        pixels = self.pixels
+        red = (255, 0, 0)
+        real_w = w
+        for x in range(w - 1, -1, -1):
+            if all(pixels[x, y] == red for y in range(h)):
+                real_w = x
+        real_h = h
+        for y in range(h - 1, -1, -1):
+            if all(pixels[x, y] == red for x in range(w)):
+                real_h = y
+        cropped = self.image.crop((0, 0, real_w, real_h))
+        new_pic = Picture.__new__(Picture)
+        new_pic.image = cropped
+        new_pic.pixels = cropped.load()
+        return new_pic
+
+    def unmerge(self, scale, seed):
+        W, H = self.get_size()
+        sw = W // scale
+        sh = H // scale
+        random.seed(seed)
+        new_image = Image.new('RGB', (sw, sh))
+        new_pixels = new_image.load()
+        for by in range(sh):
+            for bx in range(sw):
+                dx = random.randint(0, scale - 1)
+                dy = random.randint(0, scale - 1)
+                px = bx * scale + dx
+                py = by * scale + dy
+                new_pixels[bx, by] = self.pixels[px, py]
+        new_pic = Picture.__new__(Picture)
+        new_pic.image = new_image
+        new_pic.pixels = new_image.load()
+        return new_pic
+
+    @staticmethod
+    def encryptor(decoy_bytes, payload_bytes, key):
+        decoy = Picture(Image.open(BytesIO(decoy_bytes)))
+        payload = Picture(Image.open(BytesIO(payload_bytes)))
+        decoy = decoy.enlarge(decoy.scale(payload))
+        payload = payload.fill(decoy)
+        scale = 2
+        decoy = decoy.enlarge(scale).merge(payload.encrypt(key), scale, key)
+        output = BytesIO()
+        decoy.image.save(output, format="PNG")
+        return base64.b64encode(output.getvalue()).decode()
+
+    @staticmethod
+    def decryptor(decoy_bytes, payload_bytes, key):
+        scale = 2
+        decoy = Picture(Image.open(BytesIO(decoy_bytes)))
+        decoy = decoy.unmerge(scale, key).decrypt(key).cut()
+        output = BytesIO()
+        decoy.image.save(output, format="PNG")
+        return base64.b64encode(output.getvalue()).decode()
+
+import sys
+with open("decoy.png", "rb") as f:
+    decoy_data = f.read()
+with open("payload.png", "rb") as f:
+    payload_data = f.read()
+
+if "${mode}" == "encrypt":
+    img_b64 = Picture.encryptor(decoy_data, payload_data, int("${key}"))
+else:
+    img_b64 = Picture.decryptor(decoy_data, payload_data, int("${key}"))
+img_b64
+    `.replace("${mode}", mode).replace("${key}", key);
+
+    let result = await pyodide.runPythonAsync(pythonCode);
+
+    document.getElementById("result-img").src = "data:image/png;base64," + result;
+    document.getElementById("download-link").href = "data:image/png;base64," + result;
+}
+</script>
+</body>
+</html>
